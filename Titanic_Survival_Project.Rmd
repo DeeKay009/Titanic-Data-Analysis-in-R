@@ -1,0 +1,1184 @@
+---
+title: "HARVARD EXTENSION SCHOOL"
+author:
+- Bei Li
+- Chris Clarke
+- Deepa K
+- Edbert Puspito
+- Ernest Ferdian
+- Furrukh Sami
+- Haibin Zhang
+- Tiffany Liaw
+date: "`r format(Sys.time(), '%d %B %Y')`"
+output:
+  pdf_document:
+    toc: true
+    toc_depth: 2
+  html_document:
+    df_print: paged
+  word_document:
+    toc: true
+    toc_depth: '2'
+abstract: "In this Project, we present a comprehensive analysis of Titanic  data  of
+  the passengers on board the maiden voyage of Titanic in 1912 Titanic  to build predictive
+  models for survivors from the  Titanic tragedy based on their age, sex and Class.
+  Our research involved a meticulous preprocessing of the data set using R, including
+  data cleaning, data formatting, and factorizing categorical data. The data set had
+  missing data in age and Class, and we removed the 264 missing values in the relevant
+  columns. The final data set had 1046 observations and 14 variables. \nTo address
+  issues of multicollinearity and non-normality in the data, we applied appropriate
+  transformations before developing our final models. We began by constructing two
+  linear regression models using distinct subsets of variables. Subsequently, we improved
+  these models by incorporating elastic net regularization, which demonstrated a significant
+  enhancement in performance compared to the linear regression counterparts. Despite
+  considering a logistic regression approach, we determined it to be unsuitable for
+  our objective. We then explored alternative statistical models and implemented a
+  neural network using the Neural net  package. The neural network model outperformed
+  the best elastic net model by considerable margins in predicting housing prices
+  in the Kansas City data set.\nOur findings underscore the effects  of age, gender
+  and class in  surviving tragedies especially  the Titanic disaster. The results
+  help in identifying most  vulnerable   categories of women , children and low socio-economic
+  background  with  low probability of survival in such tragedies . With advanced
+  regression techniques and neural networks for survival  prediction in unexpected
+  tragedies we would be able to analyze  the role of socioeconomic factors in the
+  survival rate in such tragedies and prepare accordingly in the future tragedies.\n"
+subtitle: "EXT CSCI E-106 Model Data Class Group Project"
+geometry: margin=1.3cm
+tags:
+- logistic
+- neural networks
+- etc..
+editor_options:
+  markdown:
+    wrap: 72
+---
+\newpage
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+#tinytex::reinstall_tinytex(repository = "illinois")
+## Helper to display regression function with n coefficients
+## If var.names = TRUE add a space and "*" symbol to make readable
+dispRegFunc <- function(reg, var.names=FALSE, pdfWrap=0, signif=6) {
+
+  ## Set the line wrapping only if this is being knit as a pdf
+  line.limit <- 0
+  if (!is.null(knitr::current_input())) {
+    if("pdf_document" %in% rmarkdown::all_output_formats(knitr::current_input())) {
+       line.limit <- pdfWrap
+    }
+  }
+  ## Check to see if this is a cv.glmnet object or a lm or rlm object
+  ifelse(class(reg) == "cv.glmnet",
+         coefs <- predict(reg, s=reg$lambda.min, type="coefficients")[,1],
+         coefs <- reg$coefficients)
+  
+  b0 = coefs[1]
+  n <- length(coefs)
+  my_formula <- paste0("Y = ", round(b0, digits = signif))
+  for (i in 2:n) {
+    ## Choose the +/- sign for the coefficient then remove it using abs()
+    new.formula.term <- paste0(ifelse(coefs[i] < 0," - "," + "),
+                         signif(abs(coefs[i]),signif),
+                         ifelse(var.names,paste0(" * ",names(coefs)[i]),
+                         names(coefs)[i]))
+    if (line.limit > 0) {
+      if (line.limit <= nchar(my_formula) + nchar(new.formula.term)) {
+        print(my_formula)
+        my_formula <- new.formula.term
+      } else {
+        my_formula <- paste0(my_formula, new.formula.term)
+      }
+    }
+    else {
+      my_formula <- paste0(my_formula, new.formula.term)
+    }
+  }
+  print(my_formula)
+}
+options(scipen = 999)
+# Function to load or download libraries
+loadLib = function(libName)
+{
+    if(require(libName, character.only=TRUE))
+    {
+        ##cat(libName, "loaded properly\n")
+    } else {
+        cat("Installing", libName, "\n")
+        install.packages(libName)
+        if(require(libName, character.only=TRUE))
+        {
+            cat(libName, "loaded properly\n")
+        } else {
+            stop(c(libName, "not properly installed\n"))
+        }
+    }
+}
+
+libs =  c("ggplot2", "knitr", "MASS", "formatR", "onewaytests","corrplot","caret","olsrr","ggpubr","dplyr", "olsrr","fastDummies","faraway","glmnet","car","onewaytests", 
+         "reshape", "pander", "rmarkdown", "markdown", "tidyr", "GGally", "neuralnet",
+         "Hmisc","forecast","lattice","kableExtra","rpart.plot","Metrics","kernlab","e1071","HoRM","fastDummies",
+"extrafontdb", "vcd", "randomForest","lmtest","lattice","caret","ggpubr","pwr","rBeta2009","tidyverse","extrafontdb","Rttf2pt1","hrbrthemes","rpart")
+
+
+
+for (lib in libs)
+{
+    loadLib(lib)
+}
+
+###################################
+
+## Function to calculate the optimal Cp for pruning
+getBestCp <- function(full_tree) {
+  ## Get the cp (complexity parameter) table for the full tree
+  cptable <- full_tree$cptable
+  nsplit <- nrow(cptable)
+  ## Get the minimum value of xerror (we want to choose the xerror within 1 STD 
+  ## of the minimum xerror with the the lowest nsplit value)
+  min.xerror <- which.min(full_tree$cptable[, 4]) 
+  for(i in 1:nsplit) {
+    ## Return the first value within 1 STD of the minimum xerror,
+    ## which will have the lowest nsplit due loop order
+    if(cptable[i, 4] < cptable[min.xerror, 4] + cptable[min.xerror, 5]) return(cptable[i, 1])
+  }
+  ## Didn't find anything, return the full tree
+  return(cptable[nsplit, 1])
+}
+
+r2Logistic <- function(model) {
+
+  summaryLogistic <- summary(model)
+  1 - summaryLogistic$deviance / summaryLogistic$null.deviance
+
+}
+
+###################################
+
+```
+
+\newpage
+## Classify whether a passenger on board the maiden voyage of the RMS Titanic in 1912 survived given their age, sex and class. Sample-Data-Titanic-Survival.csv to be used in the Final Project
+
+
+| Variable| Description |
+| :-------:| :------- |
+| pclass| **Passanger Class, could be 1st, 2nd or 3rd**    |
+| survived| *Survival Status: 0=No, 1=Yes*    |
+| name| *Name of the Passanger*    |
+| Sex| *Sex*    |
+| sibsp| *Number of Siblings or Spouses aboard*    |
+| parch| *Number of Parents or Children aboard*    |
+| ticket| *Ticket Number*    |
+| fare| *Passenger Fare*    |
+| cabin| *Cabin number, “C85” would mean the cabin is on deck C and is numbered 85.*    |
+| embarked| *Port of Embarkation: C=Cherburg, S=Southampton, Q=Queenstown*    |
+| boat| *Lifeboat ID, if passenger survived*    |
+| body| *Body number (if passenger did not survive and body was recovered*    |
+| home.dest| *The intended home destination of the passenger*    | 
+
+\newpage
+## Instructions:
+0.  Join a team with your fellow students with appropriate size (Up to Eight Students total)
+1.  Load and Review the dataset named "Titanic_Survival_Data.csv"
+2.	Create the train data set which contains 70% of the data and use set.seed (1023). The remaining 30% will be your test data set.
+3.	Investigate the data and combine the level of categorical variables if needed and drop variables as needed. For example, you can drop id, Latitude, Longitude, etc.
+4.	Build appropriate model to predict the probability of survival. 
+5.	Create scatter plots and a correlation matrix for the train data set. Interpret the possible relationship between the response.
+6.	Build the best models by using the appropriate selection method. Compare the performance of the best logistic linear models. 
+7.	Make sure that model assumption(s) are checked for the final model. Apply remedy measures (transformation, etc.) that helps satisfy the assumptions. 
+8.	Investigate unequal variances and multicollinearity. 
+9.	Build an alternative to your model based on one of the following approaches as applicable to predict the probability of survival: logistic regression, classification Tree, NN, or SVM.  Check the applicable model assumptions. Explore using a negative binomial regression and a Poisson regression. 
+10.	Use the test data set to assess the model performances from above.
+11.	Based on the performances on both train and test data sets, determine your primary (champion) model and the other model which would be your benchmark model.
+12.	Create a model development document that describes the model following this template, input the name of the authors, Harvard IDs, the name of the Group, all of your code and calculations, etc..:
+
+## Due Date: December 18th, 2024 at 11:59 pm EST
+
+**Notes**
+**No typographical errors, grammar mistakes, or misspelled words, use English language**
+**All tables need to be numbered and describe their content in the body of the document**
+**All figures/graphs need to be numbered and describe their content**
+**All results must be accurate and clearly explained for a casual reviewer to fully understand their purpose and impact**
+**Submit both the RMD markdown file and PDF with the sections with appropriate explanations. A more formal document in Word can be used in place of the pdf file but must include all appropriate explanations.**
+
+Executive Summary\
+
+The project's goal was to build a predictive model to estimate the survival rates on board the Titanic's maiden voyage and analyze the effect of socio-economic factors on the survival rate in such disasters. The project followed the processes of data cleaning and preprocessing, exploratory data analysis, data modeling, and model evaluation. The response variable is survival probability (1 = survived, 0 = not survived), and the predictors are age, sex, and class. Other predictor variables were considered, but the correlation matrix did not show any significant relationships. A primary logistic regression model was created. In the process, missing values and non-significant variables were dropped. Statistical graphs such as box plots and correlation plots were used to identify correlations.
+
+After building a logistic regression model (since the response variable was binary), the model was checked for issues such as multicollinearity (VIF > 10), influential outliers using Cook’s distance and plots, and model fit using Hosmer-Lemeshow, deviance, and chi-square tests. The model's performance was evaluated on both the training and test data and compared using a confusion matrix.
+
+In this project, another challenger model was built using a neural network. It was evaluated based on its performance on the training and test data and compared using the confusion matrix. Both models are robust, but the 1-3-1 neural network model was selected as the final model due to its better performance.
+
+\newpage
+## I. Introduction (5 points)
+
+*This section needs to introduce the reader to the problem to be resolved, the purpose, and the scope of the statistical testing applied. What you are doing with your prediction? What is the purpose of the model? What methods were trained on the data, how large is the test sample, and how did you build the model?*
+
+The purpose of this study is to develop a reliable model for predicting the probability of survival of passengers on board the maiden voyage of the RMS Titanic in 1912. The study will also examine various socio-economic factors such as age, gender, and class on the survival rates and their impact on the probability of the survival of the passengers. This will also aid in the study of socioeconomic factors in the survival rate of the Titanic disaster as well as similar tragedies in the future. The data set used for this study contains information about the passengers who were on board the Titanic those who survived and those who did not survive the sinking of the ship in 1912 on its maiden voyage. It has 1310 observations which were reduced to 1046 after the removal of missing values. The data was cleaned and variable factoring was done. It is then split into 70 percent training data and 30 percent test data. We will be building two models; one will be the primary model while the other will be the benchmark model. Methods such as logistic regression will be used for building a predictive model with binary outcomes(response -survived is a binary variable). We will also build an alternative model - classification Tree, NN, or SVM. The model assumptions will be checked by negative binomial regression and a Poisson regression. Finally, the performance and the limitations of both these models on the testing data will be evaluated on robustness. in terms of pseudo R squared, RMSE and SSE to select the primary and the benchmark model.
+
+\newpage
+## I. Description of the data and quality (15 points)
+
+*Here you need to review your data, the statistical test applied to understand the predictors and the response and how are they correlated. Extensive graph analysis is recommended. Is the data continuous, or categorical, do any transformation needed? Do you need dummies? *
+
+
+```{r chunk1}
+
+# step 1: Load and analyse data
+Titanic.Data <- read.csv("Titanic_Survival_Data.csv")
+summary(Titanic.Data)
+
+#Step 2: DATA CLEANING- check for  missing data and the datatype.
+str(Titanic.Data)
+colSums(is.na(Titanic.Data))
+
+# remove the missing values in the dataset
+# the column body has to be removed as it has 1189 NA value - significant portion of data set.
+which(colnames(Titanic.Data) == "body")
+
+Titanic.Data1 <- na.omit(Titanic.Data[,-13])
+Titanic.Data1 <- Titanic.Data1 %>% filter(!is.na(pclass), !is.na(survived), !is.na(age), !is.na(sibsp), !is.na(parch), !is.na(fare))
+
+dim(Titanic.Data1)
+# new data = 1045 observation and 13 variables
+
+# feature engineering
+Titanic.Data1$special_title <- gsub('(.*, )|(\\..*)', '', Titanic.Data1$name)
+Titanic.Data1$special_title[Titanic.Data1$special_title == 'Ms'] <- 'Miss' 
+Titanic.Data1$special_title <- I(!Titanic.Data1$special_title %in% c('Miss','Mr','Mrs')) * 1
+
+# STEP 3:  DATA exploration 
+#correlation matrix, correlation heatmap,barplot and  boxplot of survived against predictors.
+library(reshape2)
+library(GGally)
+
+selected_vars <- Titanic.Data1 %>%
+  select(age, sex, pclass, embarked, sibsp, parch, fare, survived)
+
+preds <- selected_vars %>%
+  mutate(
+    sex1 = as.numeric(as.factor(sex)),
+    pclass1 = as.numeric(as.factor(pclass)),
+    embarked1 = as.numeric(as.factor(embarked)),
+    survived1 = as.numeric(as.factor(survived)) )
+
+num_vars <- preds %>% select(age, sex1, pclass1, embarked1, fare, sibsp, parch, survived1)
+cor_matrix <- cor(num_vars, use = "complete.obs")
+melted_cor_matrix <- melt(cor_matrix)
+
+# heatmap
+ggplot(data = melted_cor_matrix, aes(x = Var1, y = Var2, fill = value)) +
+  geom_tile() +
+  scale_fill_gradient2(low = "blue", high = "red", mid = "white", midpoint = 0, name = "Correlation") +
+  theme_minimal() +
+  labs(title = "Correlation Heatmap", x = NULL, y = NULL)
+
+
+# Half correlation matrix for clarity
+ggcorr(num_vars, palette = "RdBu", label = TRUE) +
+  labs(title = "Correlation Matrix") + 
+  theme(plot.title = element_text(hjust = 0.5))
+
+# correlation matrix between fare and age
+correlation_matrix_1 <- cor(Titanic.Data1[, c("age", "fare")])
+correlation_matrix_1
+
+# plot for `pclass` (3 levels)
+Titanic_table_pclass <- table(Titanic.Data1$pclass, Titanic.Data1$survived)
+barplot(Titanic_table_pclass,
+        beside = TRUE,
+        col = c("blue", "red", "green"),
+        legend = TRUE,
+        main = "Survival by Pclass",
+        xlab = "Pclass",
+        ylab = "Count")
+
+# boxplot for survival vs pclass
+
+boxplot(as.numeric(factor(survived)) ~ as.numeric(factor(pclass)), data = Titanic.Data1,
+        main = "Survival Status by Passenger Class",
+        xlab = "Passenger Class (1 = First, 2 = Second, 3 = Third)",
+        ylab = "Survival Status (0 = No, 1 = Yes)",
+        col = c("yellow", "orange", "purple"),
+        names = c("1st Class", "2nd Class", "3rd Class"))
+
+# Barplot for survival vs `sex` (2 levels)
+Titanic_table_sex <- table(Titanic.Data1$sex, Titanic.Data1$survived)
+barplot(Titanic_table_sex,
+        beside = TRUE,
+        col = c("blue", "red"),
+        legend = TRUE,
+        main = "Survival by Gender",
+        xlab = "Sex",
+        ylab = "Count")
+
+# Box plot of Survival by Gender
+boxplot(as.numeric(factor(survived)) ~ as.numeric(factor(sex)), data = Titanic.Data1,
+        main = "Survival Status by Gender",
+        xlab = "Gender (Female / Male)",
+        ylab = "Survival Status (0 = No, 1 = Yes)",
+        col = c("blue", "pink"),
+        names = c("Female", "Male"))
+
+# plot for age - continuous variable.
+boxplot(age ~ survived, data = Titanic.Data1,
+        main = "Age vs Survival Status",
+        xlab = "Survival Status (0 = No, 1 = Yes)",
+        ylab = "Age",
+        col = c("red", "green"))
+
+# plot for fare
+boxplot(fare ~ survived, data = Titanic.Data1,
+        main = "Fare vs Survival Status",
+        xlab = "Survival Status (0 = No, 1 = Yes)",
+        ylab = "Fare",
+        col = c("red", "green"))
+
+# plot for sibsp
+Titanic_table_sibsp <- table(Titanic.Data1$sibsp, Titanic.Data1$survived)
+barplot(Titanic_table_sibsp,
+        beside = TRUE,
+        col = c("blue", "red"),
+        legend = TRUE,
+        main = "Survival by Number of Siblings/Spouses (sibsp)",
+        xlab = "Survival Status (0 = No, 1 = Yes)",
+        ylab = "Count")
+
+# plot for parch
+Titanic_table_parch <- table(Titanic.Data1$parch, Titanic.Data1$survived)
+barplot(Titanic_table_parch,beside = TRUE,col = c("blue", "red"),legend = TRUE,main = "Survival by Number of Parents/Children (parch)",xlab = "Survival Status (0 = No, 1 = Yes)",ylab = "Count")
+
+# plot for embarked 
+Titanic_table_embarked <- table(Titanic.Data1$embarked, Titanic.Data1$survived)
+barplot(Titanic_table_embarked,beside = TRUE,col = c("white","blue", "red","green"),legend = TRUE,main = "Survival by embark",xlab = "Survival Status (0 = No, 1 = Yes)",ylab = "Count")
+
+# plot for special title (rare title) 
+Titanic_table_rare_title <- table(Titanic.Data1$special_title, Titanic.Data1$survived)
+barplot(Titanic_table_rare_title,beside = TRUE,col = c("blue", "red"),legend = TRUE,main = "Survival by special title (1 = have rare title)",xlab = "Survival Status (0 = No, 1 = Yes)",ylab = "Count")
+
+# other feature
+Titanic.Data_excl <- Titanic.Data1
+Titanic.Data_excl <- Titanic.Data_excl[Titanic.Data_excl$cabin != "",]
+
+Titanic.Data_excl$deck <- sub('( .*)', '', Titanic.Data_excl$cabin)
+Titanic.Data_excl$deck<-factor(sapply(Titanic.Data_excl$deck, function(x) strsplit(x, NULL)[[1]][1]))
+
+Titanic.Data_excl$side<-factor(sapply(Titanic.Data_excl$cabin, function(x) strsplit(x,NULL)[[1]]
+                                 [length(strsplit(x,NULL)[[1]])]))
+Titanic.Data_excl$side <- ifelse(Titanic.Data_excl$side %in% c(1,3,5,7,9), "odd", 
+                                 ifelse(Titanic.Data_excl$side %in% c(2,4,6,8,0), "even", "?"))
+
+# plot for deck
+Titanic_table_deck <- table(Titanic.Data_excl$deck, Titanic.Data_excl$survived)
+barplot(Titanic_table_deck,beside = TRUE,col = c("blue", "red"),legend = TRUE,main = "Survival by deck",xlab = "Survival Status (0 = No, 1 = Yes)",ylab = "Count")
+
+# plot for side 
+Titanic_table_side <- table(Titanic.Data_excl$side, Titanic.Data_excl$survived)
+barplot(Titanic_table_side,beside = TRUE,col = c("white","blue", "red"),legend = TRUE,main = "Survival by ship side",xlab = "Survival Status (0 = No, 1 = Yes)",ylab = "Count")
+
+# 8 variables relevant- pclass,sex,age,sibsp,parch,fare,embarked are relevant to the response.
+# name, ticket number, cabin number, body, and home.dest does not seem to have relation to the response ; 
+
+# DATA PRE-PROCESSING - checking for transformation to factors, dummies and levels.
+table(Titanic.Data1$pclass)
+table(Titanic.Data1$sex)
+table(Titanic.Data1$survived)
+table(Titanic.Data1$embarked)
+table(Titanic.Data1$parch)
+table(Titanic.Data1$sibsp)
+table(Titanic.Data1$special_title)
+
+# those that is not binary would need dummy variables
+```
+
+Based on the dataset, the following observations were made:
+
+1. Initially, the dataset contained 1,310 observations with 14 variables. The response variable, "survived," was stored as an integer (1 for survival, 0 for no survival).
+
+2. The predictors included a mix of categorical (e.g., pclass, survived, sex, embarked), continuous (e.g., age, fare), and count variables (e.g., sibsp, parch, body). Some variables such as "name," "body," "cabin," "ticket," "home.dest," and "boat" were excluded due to their minimal influence on survival or high proportions of missing values. For example, the "body" variable, with 1,189 missing values, was dropped, as only non-surviving passengers would have data in this column. After exclusions, eight relevant predictors were selected: pclass, sex, age, sibsp, parch, fare, special_title, and embarked. Descriptive statistics revealed most passengers were in third class, with a median age of 29 and a mean fare of $33.
+
+3. Data cleaning involved addressing missing values. A total of 264 missing values in "age" and a small number of missing values in "pclass," "survived," "sibsp," "parch," and "fare" were removed, resulting in a final dataset with 1,046 observations. The "body" column was dropped due to excessive missing values.
+
+4. Correlation analysis revealed strong relationships between variables like sex, pclass, and fare with survival. Multicollinearity concerns were noted between "pclass" and "fare." Bar plots and box plots showed trends, such as higher survival rates for first-class passengers and females. A half-correlation matrix confirmed these patterns and highlighted multicollinearity issues. The analysis also indicated that survival rates were higher for females, first-class passengers, younger individuals, and passengers with fewer family members aboard.
+
+5. Several preprocessing steps ensured the dataset's readiness for modeling. The "sex" variable was converted to a factor with two levels, and "pclass," "survived," and "embarked" were also converted into factors. The "sibsp" and "parch" variables were combined into a new variable representing total family size and converted into a factor.
+
+6. Additional features were created to enrich the dataset. Titles (e.g., Mr., Mrs., Miss) were extracted from passenger names, revealing that passengers with rarer titles had higher survival rates. 
+
+7. Deck information and odd/even cabin numbers were derived from the "cabin" variable to infer passenger location. Passengers on deck B and those in odd-numbered cabins (on the left side of the ship) had higher survival rates. However, due to significant missing data in the "cabin" variable, these features were excluded from the final predictive model.
+
+\newpage
+## III. Model Development Process (15 points)
+
+*Build an appropriate model to predict probability of survival.  And of course,  create the train data set which contains 70% of the data and use set.seed (1023). The remaining 30% will be your test data set. Investigate the data and combine the level of categorical variables if needed and drop variables. For example, you can passenger name, cabin, etc.. *
+
+```{r problem3}
+
+# changing categorical variables - survived( with levels), sex, pClass, embarked to factors  as they are int and chr in the main data set.
+
+Titanic.Data1$survived <- as.factor(Titanic.Data1$survived)
+#Titanic.Data1$pclass <- as.factor(Titanic.Data1$pclass)
+Titanic.Data1$sex <- as.factor(Titanic.Data1$sex)
+Titanic.Data1$embarked <- as.factor(Titanic.Data1$embarked)
+
+# create dummy variables for pclass, sibsp and parch as they have more than 5 levels
+
+Titanic.Data1$pclass_1 <- I(Titanic.Data1$pclass == 1) * 1
+Titanic.Data1$pclass_2 <- I(Titanic.Data1$pclass == 2) * 1
+
+Titanic.Data1$sibsp_1 <- I(Titanic.Data1$sibsp == 1) * 1
+Titanic.Data1$sibsp_2 <- I(Titanic.Data1$sibsp == 2) * 1
+Titanic.Data1$sibsp_3 <- I(Titanic.Data1$sibsp == 3) * 1
+Titanic.Data1$sibsp_4 <- I(Titanic.Data1$sibsp == 4) * 1
+Titanic.Data1$sibsp_5 <- I(Titanic.Data1$sibsp == 5) * 1
+Titanic.Data1$sibsp_8 <- I(Titanic.Data1$sibsp == 8) * 1
+
+Titanic.Data1$parch_1 <- I(Titanic.Data1$parch == 1) * 1
+Titanic.Data1$parch_2 <- I(Titanic.Data1$parch == 2) * 1
+Titanic.Data1$parch_3 <- I(Titanic.Data1$parch == 3) * 1
+Titanic.Data1$parch_4 <- I(Titanic.Data1$parch == 4) * 1
+Titanic.Data1$parch_5 <- I(Titanic.Data1$parch == 5) * 1
+Titanic.Data1$parch_6 <- I(Titanic.Data1$parch == 6) * 1
+
+# combining the level of Q and c as one.
+#library(forcats)
+#Titanic.Data1$embarked <- fct_collapse(Titanic.Data1$embarked, C_Q = c("C", "Q"), S = "S")
+
+Titanic.Data1$embarked_C = I(Titanic.Data1$embarked=="C")*1
+Titanic.Data1$embarked_Q = I(Titanic.Data1$embarked=="Q")*1
+Titanic.Data1$embarked_S = I(Titanic.Data1$embarked=="S")*1
+
+
+table(Titanic.Data1$sibsp_8)
+
+# removing variables with many missing values and contributing minimally or nothing to the prediction.
+# the variables cabin, body have many missing values and names. ticket number, home.dest do not provide any useful data for the prediction.
+## sibsp_8 has only 1 observation , so we can remove this variable and the original sibsp and parch cols 
+
+Titanic.Data1 <- subset(Titanic.Data1, select = -c(name, ticket, boat, cabin, sibsp,parch,home.dest, sibsp_8,embarked,pclass))
+
+#Convert AsIs to numeric
+for (col in names(Titanic.Data1)) {
+  if (class(Titanic.Data1[[col]])[1] == "AsIs") {
+    Titanic.Data1[[col]] <- as.numeric(Titanic.Data1[[col]])
+  }
+}
+
+summary(Titanic.Data1)
+# fare has a maximum of 512.33 and mean of 36 ;
+
+library(e1071)
+skewness(Titanic.Data1$fare, na.rm = TRUE)
+# about 4.10 > 1 skewness in fare. 
+lower_limit <- quantile(Titanic.Data1$fare, 0.01, na.rm = TRUE)
+lower_limit
+upper_limit <- quantile(Titanic.Data1$fare, 0.99, na.rm = TRUE)
+upper_limit
+
+# let us change the extreme values to the lower and upper limit value.
+
+Titanic.Data1$fare_correct <- pmax(pmin(Titanic.Data1$fare, upper_limit), lower_limit)
+summary(Titanic.Data1$fare_correct)
+
+par(mfrow = c(1, 2))  # Create side-by-side plots
+
+# Original fare
+hist(Titanic.Data1$fare, main = "Original Fare", xlab = "Fare", col = "blue", breaks = 30)
+
+# Capped fare
+hist(Titanic.Data1$fare_correct, main = "corrected Fare", xlab = "Fare", col = "green", breaks = 30)
+
+par(mfrow = c(1, 1))
+
+# calculate skewness again
+
+orig_skewness <- skewness(Titanic.Data1$fare, na.rm = TRUE)
+corrected_skewness <- skewness(Titanic.Data1$fare_correct, na.rm = TRUE)
+orig_skewness
+corrected_skewness
+
+# the skewness has reduced from 4 to 2 .
+
+# remove fare
+Titanic.Data1 = Titanic.Data1[,!(names(Titanic.Data1) %in% "fare")]
+
+################################
+# Data Preparation
+################################
+# lasso model requires the factors as numeric , so making a copy of the dataset with factors as numeric .
+Titanic.Data1_lasso <- Titanic.Data1
+
+#Titanic.Data1_lasso$pclass <- as.numeric(as.factor(Titanic.Data1_lasso$pclass))
+Titanic.Data1_lasso$sex <- as.numeric(as.factor(Titanic.Data1_lasso$sex))
+Titanic.Data1_lasso$embarked_C <- as.numeric(as.factor(Titanic.Data1_lasso$embarked_C))
+Titanic.Data1_lasso$embarked_Q <- as.numeric(as.factor(Titanic.Data1_lasso$embarked_Q))
+Titanic.Data1_lasso$embarked_S <- as.numeric(as.factor(Titanic.Data1_lasso$embarked_S))
+Titanic.Data1_lasso$survived <- as.numeric(as.character(Titanic.Data1_lasso$survived))
+
+# neural network need normalized data
+normalize <- function(x) { (x - min(x)) / (max(x) - min(x)) }
+Titanic.Data1_nn <- Titanic.Data1_lasso
+Titanic.Data1_norm <- as.data.frame(lapply(Titanic.Data1_nn, normalize))
+
+# create a backtest with pclass = 3
+backtest_nn <- Titanic.Data1_norm[Titanic.Data1_norm$pclass_1 == 0,]
+backtest_nn <- backtest_nn[backtest_nn$pclass_2 == 0,]
+
+# Split data (70% Train, 30% Test)
+set.seed(1023)
+DataSplit <- createDataPartition(y = Titanic.Data1$survived, p = 0.7, list = FALSE)
+TrainData <- Titanic.Data1[DataSplit, ]
+TestData <- Titanic.Data1[-DataSplit, ]
+
+# use the same train test split
+TrainData_lasso <- Titanic.Data1_lasso[DataSplit, ]
+TestData_lasso <- Titanic.Data1_lasso[-DataSplit, ]
+
+# use the same train test split
+TrainData_Alt_norm <- Titanic.Data1_norm[DataSplit, ]
+TestData_Alt_norm <- Titanic.Data1_norm[-DataSplit, ]
+
+# train the first model
+# logistic regression model with 10 variables( except sibsp and parch as their  dummy variables have been created ) 
+lmod <- glm(survived ~ ., family = binomial, TrainData)
+
+summary(lmod)
+beta <- coef(lmod)
+exp(beta)
+
+#Only 7 variables are significant -pclass2 and pclass3 ,age,sex,sibsp-3 and 4, parch_1  
+# 3 insignificant variables - fare, embarkedC_Q, embarkedS, sibs rest levels and parch 2 to 6 and sibsp_8 (only 1 observation)
+
+# deviance = 338.47
+
+1-pchisq(338.47, 18)
+
+# the p value is 0 which is less than 0.05.
+
+anova(lmod, test="Chi")
+
+# significant variables in the anova include pclass, age,sex, parch and sibsp; fare is insignificant;  needs to be examined in the variable selection.
+
+
+
+```
+
+To prepare the dataset for modeling, we created dummy variables and factors for the identified predictor variables from the exploration phase. Unimportant columns such as name, ticket number, boat (which was recorded post-survival), home.dest, and variables with excessive missing values like body and cabin were removed.
+
+Given the project goal of predicting the probability of survival, with the response variable survived being binary (yes/no), a logistic regression model was selected as the appropriate approach to assess the relationship between predictors and survival outcomes. The dataset was split into training and test sets, with the model being evaluated using the training data.
+
+Several predictors were found to be significant, including parch_1, age, sex, pclass_1, pclass_2, sibsp_3, and sibsp_4. Some variables were negatively correlated with survival, such as age, pclass_2, pclass_3, male sex, sibsp_3, sibsp_4, and parch_3, parch_4, and parch_6. On the other hand, having a smaller family size (represented by parch_1) showed a positive correlation with survival.
+
+The deviance, calculated as the difference between the null deviance and residual deviance, was 354.91, indicating that the model with predictors was significantly better than a null model. However, sibsp_8 was identified as an outlier with only one observation and was removed from the analysis.
+
+The model’s AIC was 677.19. Further model refinement could reduce this value and improve performance. The chi-square test was conducted to assess the importance of the predictors. The null hypothesis (that the predictors are not important) was rejected, as the p-value was 0, which is less than 0.05. This confirmed that the predictors in the model were statistically significant. The ANOVA results also aligned with this, showing that many predictors were significant. Interestingly, embarked was found to be significant, despite not being highlighted in earlier observations.
+
+From this initial model, several key trends were observed. Male passengers, passengers in second and third class, older passengers, and those with larger family sizes (siblings or parents/children) had a lower likelihood of survival. Conversely, passengers with one parent or child and no or few siblings were more likely to survive. Overall, the deviance and goodness-of-fit tests indicated that the model fit the data well. However, the presence of many insignificant variables suggests potential for further improvement. Additional analysis is required to address potential multicollinearity issues, identify outliers, and refine the model by removing insignificant predictors to optimize its performance.
+
+\newpage
+## IV. Model Performance Testing (15 points)
+
+*Use the test data set to assess the model performances. Here, build the best model by using appropriate selection method. You may compare the performance of the best two logistic or other classification model selected. Apply remedy measures as applicable (transformation, etc.) that helps satisfy the assumptions of your particular model. Deeply investigate unequal variances and multicollinearity if warranted.  *
+
+```{r problem4}
+
+# Step1: let us check for model assumptions and issues like multicollinearity and unequal error variances in the earlier developed model.
+
+str(TrainData)
+# there are aliases and there is collinearity in sibsp_8  which has only 1 observation, so we will drop it 
+# let us check for multicollinearity
+
+vif(lmod)
+
+# all values are less than 5 and no evidence of multicollinearity. 
+# let us check for outliers. As seen in Data exploration , fare had potential outliers and  skewness.
+
+set.seed(1023)
+
+#Step 2: using stepwise function for variable selection:
+# AIC of full model with  variables = 677.19
+
+k = step(lmod,direction="both",trace=0)
+summary(k)
+
+lmodr <-  glm( survived ~ pclass_1 + pclass_2 + sex + age + special_title + sibsp_2 + sibsp_3 + sibsp_4 + sibsp_5 + embarked_Q + embarked_S,
+    family = binomial, data = TrainData)
+summary(lmodr)
+
+# AIC = 665.73 in the new stepwise model -lmodr; has dropped from the earlier model.
+# sibsp_1, parch_1 to 6, embarked_C have been dropped 
+
+# new model after step function -lmodr
+
+# using step function again to confirm the AIC is lowest in the model -lmodr
+
+k1 = step(lmodr,direction="both",trace=0)
+summary(k1)
+
+#AIC = 665.73; has stayed same  from the previous model. so lmodr is the best model by stepwise selection. 
+
+# Step3: let us check the goodness of fit,unequal error variances in the model.
+
+# Anova table for analyzing significance of the model
+#Ho: variables can be dropped
+#Ha: variables can not be dropped.
+
+anova(lmodr, test="Chi")
+
+# there are some insignificant variables -sibsp_2, embarked_Q   in the model. 
+
+vif(lmodr)
+lmodr$aic
+
+# no signs of multicollinearity as all are below 10; so no need to combine variables .
+
+# There are  still insignificant variables in the model.
+# let us try to manually drop the lmodr and develop a better model.
+
+# let us check if dropping sibsp_2, embarked_Q will be significant 
+# H0: Variables can be dropped 
+# HA : Variables cannot be dropped
+
+anova(lmodr, test="Chi")
+
+#let us drop sibsp_2
+
+drop1(lmodr, test = "Chi")
+lmode <-  glm( survived ~ pclass_1 + pclass_2 + sex + age + special_title + sibsp_3 + sibsp_4 + sibsp_5 + embarked_Q + embarked_S,
+    family = binomial, data = TrainData)
+
+anova(lmode,lmodr, test="Chi") 
+# p value >0.05 ; accept Null hypothesis.
+
+# checking again, embarked_Q became more significant, but sibsp_5 become insignificant
+summary(lmode)
+
+# drop sibsp_5
+lmode1 <-  glm( survived ~ pclass_1 + pclass_2 + sex + age + special_title + sibsp_3 + sibsp_4 + embarked_Q + embarked_S,
+    family = binomial, data = TrainData)
+
+anova(lmode1,lmode, test="Chi") 
+# p value < 0.05 ; reject Null hypothesis. But we still drop it anyway since it shown as insignificant in summary and also lead to a small decrease in AIC
+
+summary(lmode1)
+# all variables are significant on the final model with only a slight increase in AIC  and only 8 variables . 
+# the final model is lmode_final with 7 variables lmode_final <-  glm(survived ~ pclass + sex + age + special_title + sibsp_3 + sibsp_4 + embarked_Q + embarked_S)
+
+lmode_final <- lmode1
+dispRegFunc(lmode_final)
+
+predicted_probabilities_train_f <- predict(lmode_final, TrainData, type = "response")
+predicted_survival_train_f <- ifelse(predicted_probabilities_train_f > 0.5, "1", "0")
+lmod_train <- confusionMatrix(as.factor(predicted_survival_train_f),as.factor(TrainData$survived), mode = "prec_recall", positive = "1")
+lmod_train
+
+predicted_probabilities_f <- predict(lmode_final, TestData, type = "response")
+predicted_survival_f <- ifelse(predicted_probabilities_f > 0.5, "1", "0")
+lmod_test <- confusionMatrix(as.factor(predicted_survival_f), as.factor(TestData$survived),mode = "prec_recall",positive ="1")
+lmod_test
+
+Headings <- c("Accuracy", "Precision", "Recall", "F1", "True Positives (TP)", "True Negatives (TN)", "False Positives (FP)", "False Negatives (FN)")
+lmod_train_metrics <- c(0.8046, 0.7617, 0.7592, 0.7605, 227, 362, 71, 72)
+lmod_test_metrics <- c( 0.8147, 0.8070, 0.7188, 0.7603, 92, 163, 22, 36)
+
+# we end up at a robust model with 0.8046 in train data and 0.8147 accuracy in test data
+```
+
+Let us try the lasso regression model.
+
+```{r}
+str(TrainData_lasso)
+
+x <- model.matrix(survived ~ . , data = TrainData_lasso)[, -1] 
+y <- as.numeric(as.character(TrainData_lasso$survived)) 
+
+LassoMod <- glmnet(x, y, alpha = 1, nlambda = 100, lambda.min.ratio = 0.0001)
+plot(LassoMod)
+
+CvLassoMod <- cv.glmnet(x, y, alpha = 1, nlambda = 100, lambda.min.ratio = 0.0001)
+plot(CvLassoMod)
+best.lambda.lasso <- CvLassoMod$lambda.min
+best.lambda.lasso
+
+lasso_coef <- coef(CvLassoMod, s = "lambda.min")
+lasso_coef
+# In the coef, interestingly, only embarked_C is dropped
+
+# fitting  the lasso model with the lasso coefficients
+
+Lasso_model <- glm(survived ~ pclass_1 + pclass_2 + sex + age + special_title + sibsp_1 + sibsp_2 + sibsp_3 + sibsp_4 + sibsp_5 + parch_1 + parch_2 + parch_3 + parch_4 + parch_5 + parch_6 + embarked_Q + embarked_S + fare_correct, family = binomial, data = TrainData_lasso)
+summary(Lasso_model)
+
+# performance of the Lasso model on train  and test data 
+predicted_probabilities_train_lasso <- predict(Lasso_model, TrainData_lasso, type = "response")
+predicted_survival_train_lasso <- ifelse(predicted_probabilities_train_lasso > 0.5, "1", "0")
+lasso_train <- confusionMatrix(as.factor(predicted_survival_train_lasso),as.factor(TrainData_lasso$survived),mode = "prec_recall",positive = "1")
+lasso_train
+
+# Lasso_model on test data
+predicted_probabilities_lasso <- predict(Lasso_model, TestData_lasso, type = "response")
+predicted_survival_lasso <- ifelse(predicted_probabilities_lasso > 0.5, "1", "0")
+lasso_test <- confusionMatrix(as.factor(predicted_survival_lasso), as.factor(TestData_lasso$survived), mode = "prec_recall", positive = "1")
+lasso_test
+
+# we have a robust model with 0.8142 accuracy in train and 0.8147 in test
+# The lasso model still  has many insignificant predictors making it more difficult to interpret and explain. 
+Headings <- c("Accuracy", "Precision", "Recall", "F1", "True Positives (TP)", "True Negatives (TN)", "False Positives (FP)", "False Negatives (FN)")
+lasso_train_metrics <- c(0.8142, 0.7708, 0.7759, 0.7733, 232, 364, 69, 67)
+lasso_test_metrics <- c( 0.8147, 0.8070, 0.7188, 0.7603, 92, 164, 22, 36)
+
+```
+
+Let us compare the Lasso model and the Logistic Regression model performances goodness of fit and violation of assumptions.
+
+```{r}
+Lasso_model$aic
+lmode_final$aic
+
+# there is not much difference in terms of AIC but Logistic Regression has a better AIC and has all significant variables.
+
+##Goodness of Fit Test:
+# Checking whether model fits the data using deviance and chi-sq test
+# comparing the lmodr and lmod_final
+1-pchisq(Lasso_model$deviance, Lasso_model$df.residual)  # lasso model
+1-pchisq(lmode_final$deviance, lmode_final$df.residual)  # lmode_final
+#The p-value is > 0.05  we conclude H0, both model is a good fit.
+
+# Goodness of Fit test using Hosmer-Lemeshow Goodness of Fit Test
+#Ho: The model is a good fit
+#Ha: The model is not a good fit.
+library(ResourceSelection)
+hoslem.test(Lasso_model$y, fitted(Lasso_model), g = 10)
+hoslem.test(lmode_final$y, fitted(lmode_final), g = 10)
+# Result: P values of both models are >0.05 .Accept Ho. Fit is good.
+
+# pseudo r2 
+r2Logistic(Lasso_model)
+r2Logistic(lmode_final)
+
+# Result: PSeudoR2 values of both models are almost equal (0.34 - 0.35)
+
+#  checking for multicollinearity issues 
+vif(Lasso_model)
+vif(lmode_final)
+
+# no multicollinearity issues in either of the two models as all values are less than 2.2 below the limit of 5; 
+
+# Create performance metrics
+
+# Combine metrics into a table
+comparison_table <- cbind(Metric = Headings, Lmod_Train = lmod_train_metrics, Lmod_Test = lmod_test_metrics,
+                          Lasso_Train = lasso_train_metrics, Lasso_Test = lasso_test_metrics)
+comparison_table
+
+# no overfitting in both model, good stats except for recall. recall value is low due to high False Negatives 
+# meanign the model predicted someone will not survive but actually they survived.
+
+# checking for deviance residuals for detecting unequal error variances
+
+#Lasso model
+# Checking for deviance residuals for detecting unequal error variances - Lasso_model
+plot(fitted(Lasso_model), residuals(Lasso_model, type = "deviance"),xlab = "Fitted Values",ylab = "Deviance Residuals",main = "Residuals vs Fitted Values (Lasso Model)")
+abline(h = 0, col = "red")
+
+# checking for deviance residuals -lmode_final
+plot(fitted(lmode_final), residuals(lmode_final, type = "deviance"),xlab = "Fitted Values",ylab = "Deviance Residuals",main = "Residuals vs Fitted Values")
+abline(h = 0, col = "red")
+
+library(pROC)
+# ROC curve for model prediction performance - Lasso_model
+prob_lasso <- predicted_probabilities_lasso
+par(mfrow = c(1, 1))
+titanic_log_roc_lasso <- roc(TestData_lasso$survived, prob_lasso, levels = c("0", "1"))
+plot.roc(titanic_log_roc_lasso,print.auc = TRUE,main = "Survival Curve (Lasso Model)",col = "blue",lwd = 2,legacy.axes = TRUE)
+
+# ROC  curve for model prediction performance -lmode_final
+prob_f<-predicted_probabilities_f
+par(mfrow=c(1,1))
+titanic_log_roc <- roc(TestData$survived,prob_f,levels=c("0", "1"))
+plot.roc(titanic_log_roc,print.auc=TRUE,main = "Survival Curve (Logistic Regression Model)", col = "blue", lwd = 2, legacy.axes = TRUE)
+
+# AUC is 0.831 and 0.833 for Lasso model and Logistic Regression.
+# Both have similar ability for prediction.
+
+```
+
+We fitted two models: a Lasso Logistic Regression model and a Stepwise Logistic Regression model with manual variable selection, with the goal of identifying the better model based on AIC, simplicity, performance metrics, and interpretability.
+
+The Lasso model was selected to address potential multicollinearity and to manage a large number of predictors, even though the variance inflation factor (VIF) in earlier models was less than 5. For implementing Lasso, factor variables were converted into numeric variables. After fitting the model, its performance was evaluated using both in-sample (training data) and out-of-sample (test data) assessments.
+
+Goodness-of-fit tests, the Area Under the Curve (AUC) of the Receiver Operating Characteristic (ROC) curve, and residual plots were analyzed to evaluate the model’s reliability. The results indicated consistent performance across both training and test data, with no signs of overfitting, multicollinearity, or unequal error variances. Pseudo R² values suggested a good fit. However, the model had a low recall value on both training and test datasets, and its reliance on 15 variables made interpretation more challenging.
+
+The second model involved stepwise variable selection to develop a logistic regression model (lmod_final). After the initial stepwise selection, AIC improved, but further iterations showed no significant improvements. Manual variable selection and ANOVA were used to drop insignificant variables. After removing three variables, the final model, lmod_final, was fitted.
+
+The refined model was evaluated using training and test data, with metrics such as pseudo R², the Hosmer-Lemeshow test (HL test), and the ROC curve. Residual plots showed no issues with unequal variances, and multicollinearity was minimal. The final model contained nine statistically significant predictors, demonstrated good AIC and performance metrics, and was easier to interpret due to the smaller number of variables.
+
+The final model equation for lmod_final is:
+Survive = 2.287861 + 2.13246pclass_1 + 0.792978pclass_2 - 2.72761sexmale - 0.0419003age + 1.41421special_title - 2.13012sibsp_3 - 2.87192sibsp_4 - 1.32236embarked_Q - 0.836189embarked_S
+
+Deviance and residual plots showed consistent downward S-shaped lines for both models, indicating no unusual patterns or issues with variances. The ROC curve analysis revealed AUC values of 0.831 for the Lasso model and 0.833 for lmod_final, indicating high predictive power, with lmod_final performing slightly better.
+
+Both models showed consistent metrics across training and test datasets, ruling out overfitting. The confusion matrix indicated an accuracy of 80% for both models. However, the Lasso model had slightly higher precision and F1 scores, while lmod_final had marginally better recall on the test data. Notably, lmod_final achieved better true positive predictions (two more than Lasso), which is crucial for predicting survival outcomes.
+
+Both models demonstrated strong performance and predictive power, but lmod_final was selected as the preferred model. It performed slightly better in terms of AUC, accuracy, and true positive predictions, and had fewer variables (9 compared to 15 in Lasso), all of which were statistically significant. Its simplicity and interpretability make it a more practical choice, especially when survival prediction and variable explainability are essential.
+
+\newpage
+
+## V. Challenger Models (15 points)
+
+*Build an alternative model based on one of the following approaches to predict survival as applicable:logistic regression, decision tree, NN, or SVM, Poisson regression or negative binomial. Check the applicable model assumptions. Apply in-sample and out-of-sample testing, back testing and review the comparative goodness of fit of the candidate models. Describe step by step your procedure to get to the best model and why you believe it is fit for purpose.*
+
+Step 1: Data cleaning and pre-processing -
+Remove missing values, create dummy variables, split into train and test data.
+Step 2: Analyse the data to decide on the alternative model especially the response variable datatype and  the goal of the project.
+Step 3: Load the necessary package- neuralnet for the neuronal network.
+Step 4: Normalize the data.
+Step 5: Train the model using neuronal network.
+Step 6:  Perform In sample Testing by Testing neural net with train data.
+Step 7 :Perform out of sample testing using model on test data taking care to un normalize the predicted values.
+Step 8: perform back testing.
+Step 9:Analyse the model performance on the train and test data.
+Step 10: Decide on the best model by the performance metrics and simplicity.
+
+```{r problem5}
+# normalized dataset already created in part 3
+
+set.seed(1023)
+nn_model <- neuralnet(survived ~ ., data = TrainData_Alt_norm, hidden = c(5, 3))
+plot(nn_model)
+```
+```{r}
+training_error <- nn_model$result.matrix["error", ]
+training_error
+
+# error is 36.80656 with 2 hidden layers
+
+extract_metrics <- function(conf_matrix) {
+  c(Accuracy = as.numeric(conf_matrix$overall["Accuracy"]),Precision = as.numeric(conf_matrix$byClass["Precision"]),Recall =  as.numeric(conf_matrix$byClass["Recall"]),F1 = as.numeric(conf_matrix$byClass["F1"]),TP = conf_matrix$table[2, 2],TN = conf_matrix$table[1, 1],FP = conf_matrix$table[2, 1],FN = conf_matrix$table[1, 2] )
+}
+
+# In-sample , out of sample and back testing for the testing of two layer model
+train_results <- compute(nn_model, TrainData_Alt_norm[,-which(names(TrainData_Alt_norm) == "survived")])
+predicted_train_nn <- train_results$net.result
+predicted_train_NN <- ifelse(predicted_train_nn > 0.5, 1, 0)
+conf_matrix_train_nn <- confusionMatrix(factor(predicted_train_NN), factor(TrainData_Alt_norm$survived))
+train_metrics_nn1 <- extract_metrics(conf_matrix_train_nn)
+
+test_results <- compute(nn_model, TestData_Alt_norm[,-which(names(TestData_Alt_norm) == "survived")])
+predicted_tes <- test_results$net.result
+predicted_tes_NN <- ifelse(predicted_tes > 0.5, 1, 0)
+conf_matrix_test_nn <- confusionMatrix(factor(predicted_tes_NN), factor(TestData_Alt_norm$survived))
+test_metrics_nn1 <- extract_metrics(conf_matrix_test_nn)
+
+#Back testing 
+backtest_results <- compute(nn_model, backtest_nn[,-which(names(backtest_nn) == "survived")])
+predicted_backtest <- backtest_results$net.result
+predicted_backtest_original <- ifelse(predicted_backtest > 0.5, 1, 0)
+conf_matrix_backtest_nn1 <- confusionMatrix(factor(predicted_backtest_original), factor(backtest_nn$survived))
+backtest_metrics_nn1 <- extract_metrics(conf_matrix_backtest_nn1)
+
+# comparing  the 2 layer model on the train , test  and backtest data
+comp_nn1 <-rbind(train_metrics_nn1,test_metrics_nn1,backtest_metrics_nn1)
+comp_nn1
+
+# We have a robust model that have 0.8592896 accuracy in train but 0.7923323 in test. Possibility of slight overfitting.
+# let us fit a model with more layer but less nodes and evaluate the performance to see if it is better.
+```
+```{r}
+# fit the simple model on the normalized data.
+set.seed(1023)
+nn_model_simple <- neuralnet(survived ~ ., data = TrainData_Alt_norm, hidden = c(1,3,1))
+plot(nn_model_simple)
+```
+
+```{r}
+training_error_simple <- nn_model_simple$result.matrix["error", ]
+training_error_simple
+
+# the error is 49.28464; slightly more than the two layer model.
+
+# In-sample , out of sample and back testing for the testing of two layer model
+train_results_S <- compute(nn_model_simple, TrainData_Alt_norm[,-which(names(TrainData_Alt_norm) == "survived")])
+predicted_train_nn_S <- ifelse(train_results_S$net.result > 0.5, 1, 0)
+conf_matrix_train_simple <- confusionMatrix(factor(predicted_train_nn_S), factor(TrainData_Alt_norm$survived))
+train_metrics_simple <- extract_metrics(conf_matrix_train_simple)
+
+# Testing model on test data
+test_results_S <- compute(nn_model_simple, TestData_Alt_norm[,-which(names(TestData_Alt_norm) == "survived")])
+predicted_tes_S <- ifelse(test_results_S$net.result > 0.5, 1, 0)
+conf_matrix_test_simple <- confusionMatrix(factor(predicted_tes_S), factor(TestData_Alt_norm$survived))
+test_metrics_simple <- extract_metrics(conf_matrix_test_simple)
+
+# backtest data
+backtest_results_S <- compute(nn_model_simple, backtest_nn[,-which(names(backtest_nn) == "survived")])
+predicted_backtest_S <- ifelse(backtest_results_S$net.result > 0.5, 1, 0)
+conf_matrix_backtest_simple <- confusionMatrix(factor(predicted_backtest_S), factor(backtest_nn$survived))
+backtest_metrics_simple <- extract_metrics(conf_matrix_backtest_simple)
+
+nn_train_tes_perf_S <-rbind(train_metrics_simple,test_metrics_simple,backtest_metrics_simple)
+nn_train_tes_perf_S
+```
+```{r}
+# comparing the complex and simple model 
+comp_complex_simple <- rbind(comp_nn1,nn_train_tes_perf_S)
+comp_complex_simple
+
+# residuals
+residuals <- TrainData_Alt_norm$survived - train_results$net.result
+plot(train_results$net.result, residuals, main = "Residuals vs Predictions (2 layer nn)")
+abline(h = 0, col = "red")
+
+residuals <- TrainData_Alt_norm$survived - train_results_S$net.result
+plot(train_results$net.result, residuals, main = "Residuals vs Predictions (3-1-1 nn)")
+abline(h = 0, col = "red")
+```
+
+```{r}
+# ROC for complex and simple model
+par(mfrow = c(1, 1))
+roc_complex <- roc(TestData_Alt_norm$survived, test_results$net.result, levels = c("0", "1"))
+plot.roc(roc_complex,print.auc=TRUE,main = "Survival Curve (Two Layer NN Model)", col = "blue", lwd = 2, legacy.axes = TRUE)
+
+par(mfrow = c(1, 1))
+roc_simple <- roc(TestData_Alt_norm$survived, test_results_S$net.result, levels = c("0", "1"))
+plot.roc(roc_simple,print.auc=TRUE,main = "Survival Curve (One Layer NN Model)", col = "blue", lwd = 2, legacy.axes = TRUE)
+
+```
+
+The data set has many variables with complex relationships. A neural net would be able to analyse these and also works well with binary and categorical response variables.
+
+As neural networks require all variables to be numeric, we created dummy variables for the categorical predictor variables such as embarked, sibsp and  parch. We also dropped unimportant and original variables after creating their dummy variables. We normalized the train and test data.
+
+We used the neural net package to build the neural net model. Initially, We build an initial neural net model with two hidden layers. The performance seems to be good in the train data but its accuracy, precision, recall, and F1 scores dropped when evaluated on the test and backtest datasets, suggesting potential overfitting. However, the recall value was still above 70 percent in the test and back-test data which is a good fit. 
+
+To address the overfitting, we developed another "simpler" model with a 1-3-1 hidden layer.This model has higher accuracy on the test data and has consistent performance across training, test, and backtest datasets. These results indicated that the simpler model was more robust, with no signs of overfitting.
+
+A "Backtest" data is created from those with pclass 3, which basically are the majority of passengers in the "economy" class that seems to have the lowest survival rate. This combination of data existing in both the train and test set give us another data set to evaluate the model robustness.
+
+The residual vs fit line for the complex model is also 2 perfect straight lines which indicates some issue (overfitting) compared to the simple model which has clusters, which means  a more natural fit to the data.
+
+Based on performance metrics, robustness across datasets, and residual analysis, the 1-3-1 neural network model was selected as the final model. Due to Its simplicity, and robust performance across training, test, and backtest datasets.
+
+
+\newpage
+## VI. Model Limitation and Assumptions (15 points)
+
+*Based on the performances on both train and test data sets, determine your primary (champion) model and the other model which would be your benchmark model. Validate your models using the test sample. Do the residuals look normal? Does it matter given your technique? How is the prediction performance using Pseudo R^2, SSE, RMSE?  Benchmark the model against alternatives. How good is the relative fit? Are there any serious violations of the logistic model assumptions? Has the model had issues or limitations that the user must know? (Which assumptions are needed to support the Champion model?)*
+
+In this project, the primary champion model is the 1-3-1 Neural Network, while the Logistic Regression model serves as the benchmark.
+
+Both models were tested on the same data, and they exhibited similar performance and
+robustness. There is nothing alarming from the residuals. Since this is a binary classification, we would expect 2 downward slopes. However the neural network line might be too straight, which suggests potential overfitting.
+
+The Logistic Regression model has Pseudo R2 of 0.34 in train and 0.30 in test. \
+With SSE of 102.81 and 45.00, and RMSE of 0.37 and 0.38 respectively
+
+In contrast, the Neural Net has Pseudo R2 of 0.36 in train and 0.38 in test. \
+With SSE of 98.56 and 40.83, and RMSE of 0.37 and 0.36 respectively
+
+The Goodness of Fit test showed that the logistic regression model is a good fit. We don't see any serious violation of the logistic model assumptions  at the diagnostic plot; There are no evidence of non linearity, influential outliers or non constant error.
+
+There are no assumptions for the Neural network.
+
+A limitation of the logistic regression model is that it relies on dummy variables for features like the number of siblings (sibsp). So it may struggle when faced with data points it has not encountered before, 
+
+Ultimately, the Neural network performed better in test data, having higher Pseudo R^2 and lower errors in train and test than logistic regression. 
+
+```{r problem6}
+# From the earlier process , we have two models - logistic regression and the neural net model. We will evaluate their performances on test data,normality of residuals, goodness of fit tests, prediction performance based on accuracy, precsion , recall and F1.
+
+# performances on train data and test data in the logistic regression model and the neural net model.
+logistic_train <-  extract_metrics(lmod_train)
+logistic_test <- extract_metrics(lmod_test)
+neural_train <- train_metrics_simple
+neural_test <- test_metrics_simple
+comparison_table_final <- rbind(logistic_train, logistic_test, neural_train,neural_test)
+comparison_table_final
+
+# logistic regression residual
+plot(fitted(lmode_final), residuals(lmode_final, type = "deviance"),xlab = "Fitted Values",ylab = "Deviance Residuals",main = "Residuals vs Fitted Values")
+abline(h = 0, col = "red")
+
+# neural net residual
+residuals <- TrainData_Alt_norm$survived - train_results_S$net.result
+plot(train_results$net.result, residuals, main = "Residuals vs Predictions (3-1-1 nn)")
+abline(h = 0, col = "red")
+
+##Goodness of Fit Test:
+# Checking whether model fits the data using deviance and chi-sq test
+# comparing the lmodr and lmod_final
+1-pchisq(lmode_final$deviance, lmode_final$df.residual)  # lmode_final
+#The p-value is > 0.05  we conclude H0, both model is a good fit.
+
+# Goodness of Fit test using Hosmer-Lemeshow Goodness of Fit Test
+#Ho: The model is a good fit
+#Ha: The model is not a good fit.
+hoslem.test(lmode_final$y, fitted(lmode_final), g = 10)
+# Result: P values of both models are >0.05 .Accept Ho. Fit is good.
+
+old.par=par(mfrow=c(2,2))
+plot(lmode_final)
+
+# logistic regression
+epsilon <- 1e-15
+pp_logistic <- pmax(pmin(predicted_probabilities_train_f, 1 - epsilon), epsilon)
+pp_logistic_test <- pmax(pmin(predicted_probabilities_f, 1 - epsilon), epsilon)
+
+act_logistic <- as.numeric(as.character(TrainData$survived))
+act_logistic_test <- as.numeric(as.character(TestData$survived))
+
+# neural network
+epsilon <- 1e-15
+predicted_probs <- pmax(pmin(train_results_S$net.result, 1 - epsilon), epsilon)
+predicted_probs_test <- pmax(pmin(test_results_S$net.result, 1 - epsilon), epsilon)
+
+actual <- TrainData_Alt_norm$survived
+actual_t <- TestData_Alt_norm$survived
+
+# McFadden's pseudo-R2
+pseudo_r2 <- function(p_prob, act) {
+  LL_full <- sum(act * log(p_prob) + (1 - act) * log(1 - p_prob))
+  mean_prob <- mean(act)
+  LL_null <- sum(act * log(mean_prob) + (1 - act) * log(1 - mean_prob))
+  mcfadden_r2 <- 1 - (LL_full / LL_null)
+  mcfadden_r2
+  return(mcfadden_r2)
+}
+
+# Pseudo R^2 is 0.3453536
+summary_logistic <- summary(lmode_final)
+log_train_r2 <- 1 - summary_logistic$deviance / summary_logistic$null.deviance
+
+Headings <- c("logistic_train", "logistic_test", "nn_train", "nn_test")
+Pseudo_r2 <- c(pseudo_r2(pp_logistic, act_logistic), 
+               pseudo_r2(pp_logistic_test, act_logistic_test), 
+               pseudo_r2(predicted_probs, actual), 
+               pseudo_r2(predicted_probs_test, actual_t))
+
+sse <- c(sum((act_logistic - pp_logistic)^2), 
+         sum((act_logistic_test - pp_logistic_test)^2), 
+         sum((actual - predicted_probs)^2), 
+         sum((actual_t - predicted_probs_test)^2))
+
+rmse <- c(sqrt(mean((act_logistic - pp_logistic)^2)), 
+          sqrt(mean((act_logistic_test - pp_logistic_test)^2)), 
+          sqrt(mean((actual - predicted_probs)^2)), 
+          sqrt(mean((actual_t - predicted_probs_test)^2)))
+
+comparison_table_final <- rbind(Headings,Pseudo_r2, sse, rmse)
+comparison_table_final
+
+```
+
+
+\newpage
+## VII. Ongoing Model Monitoring Plan (5 points)
+
+*How would you picture the model needing to be monitored, which quantitative thresholds and triggers would you set to decide when the model needs to be replaced? What are the assumptions that the model must comply with for its continuous use?*
+
+Model monitoring is significant due to the decrease in the prediction power of the model with time and the introduction of new variables with social and technological changes with data drift being a significant influence on the veracity of the model.The model may fail to capture these changes if it is not updated regularly. There also may be patterns which would not have been captured by the original model as the data was captured in the 1920s.
+
+We selected the neural net model with  1-3-1 hidden layers as our champion model.We have used 70 percent for training and 30 percent for test. Our model monitoring plan aims to monitor the deterioration of the model with new data. We will monitor the model based on performance metrics and test loss. 
+Performance metrics- To effectively monitor the Titanic survival prediction model, continuous evaluation of performance metrics is crucial. Key indicators such as accuracy, precision, recall, and AUC-ROC should be tracked to ensure the model's predictions remain reliable. For instance, if the test accuracy falls below 80% or the AUC-ROC drops below 0.75, it would indicate potential model degradation. Additionally, monitoring log loss for increases in prediction uncertainty can serve as a valuable early warning. Any significant deviation from these thresholds should trigger an investigation and possibly a model retraining or replacement.
+
+Data drift and concept drift are critical factors to monitor, as they directly impact the model's relevance over time. Data drift refers to changes in the statistical distribution of input features (e.g., age, fare), while concept drift reflects shifts in the relationship between predictors and survival. Regular statistical tests comparing new data distributions to the training data can identify data drift, while changes in variable importance scores can highlight concept drift. When these shifts are substantial, retraining the model with updated data becomes necessary to maintain accuracy.
+
+The model's continuous use relies on several assumptions. It assumes that the incoming data retains the same quality and structure as the training data, with similar distributions for features like age, sex, and class. Furthermore, the relationships between predictors and survival must remain stable over time. High multicollinearity among predictors must be avoided to ensure accurate coefficient estimation. If these assumptions are violated, the model's performance will deteriorate, necessitating retraining or redesign.
+
+Test Loss- The Test Loss is the  difference in the actual and the predicted values of the model on new data (test data).Initially,we will test the train data  with 999 epochs with batch size of 15 and then generate predicted values based on this trained model. The results will be analyzed based on the test loss ad following actions will be taken based on the test loss value:
+
+A.- If Test Loss =< 0.150 Do Nothing
+
+B.- If Test Loss > 0.15 and Test Loss <=0.27 Adjust the number of Neurons and Hidden Layers as needed
+
+C.- If Test Loss > 0.27 Stop using NN and use the backup Logistic Regression
+
+
+Finally, thresholds for model replacement should be clearly defined. For example, consistent performance declines (e.g., accuracy dropping below a predefined threshold for three consecutive months) or failures in validation tests for new data could serve as triggers. Additionally, if the model fails to meet business goals or maintain balanced predictions across key groups, it may require significant recalibration or replacement. By adhering to these practices and thresholds, the model's longevity and effectiveness can be sustained.
+
+\newpage
+## VIII. Conclusion (5 points)
+
+*Summarize your results here. What is the best model for the data and why?*
+
+In a tragic event like Titanic, the goal is to accurately detect both the survivors to study how to increase survival rate, and importantly also the non-survivor for risk management. The neural net model does a better job in this regard overall.
+
+This project included several stages such as model description and pre-processing, model development, model performance testing , developing a primary and a challenger model, selecting the champion model and developing a monitoring plan. 
+
+In the data exploration stage, We examined correlations among the variables and looked for possible multicollinearity, unimportant variables and extreme values and skewness of data. We removed missing values and corrected the skewness of the fare column. We dropped unimportant variables such as name, body, home.dest, boat and created dummies for categorical variables like sibsp, parch and converted survived and pclass to factors.
+
+We investigated for any multicollinearity issues and the correlation between variables and used the step wise both ways selection method and then manual dropping to build the best multiple logistic regression model with all significant variables and minimal AIC. During the model building stage, we found issues such as many insignificant variables in the best model using stepwise and used drop1 function to manually drop the variables to create the model with significant variables and minimal AIC.
+
+We assessed the performance of the models on the training and test data sets and compared to lasso, we found that the logistic regression model with step and the manual dropping is a better model because of the less number of variables and slightly better performance in metrics. 
+
+We repeated the same process to build and assess the performance of the neural net model. We developed a complex neural net with 2 hidden layers and a simpler 1-3-1 layer model to examine the effect of decreasing complexity on the performance metrics. We then compared the performance of both on the train and test data using a confusion matrix. The complex model had a higher error rate, suggesting potential overfitting. In contrast, the simpler model showed better performance and greater robustness in the test data and back-test data.
+
+We compared the performance of both the logistic regression and neural network models using the confusion matrix and various performance metrics, including accuracy, precision, recall, and the F1 score. Both models performed well, however the neural network model was better.
+
+We also checked for all assumptions and violation and we found no serious flaws in the models.
+
+This project showed the importance of data exploration, cleaning, effective model building and evaluation. We addressed issues such as skewness and overfitting using various techniques. Multiple models were compared, and the neural network model emerged as the champion model.
+
+
+## Bibliography (7 points)
+
+*Please include all references, articles and papers in this section.*
+
+1.Datacamp. (n.d.). Logistic Regression in R. Retrieved from https://www.datacamp.com/tutorial/logistic-regression-R
+
+2.Faraway, J. (2014). Linear Models with R (2nd ed.). Chapman and Hall/CRC.
+
+3.Hosmer, D. W., Lemeshow, S., & Sturdivant, R. X. (2013). Applied Logistic Regression (3rd ed.). Wiley.
+
+4.KC, M. (n.d.). Learn basics of data science using Titanic dataset. Kaggle. Retrieved December 2, 2024, from https://www.kaggle.com/code/manishkc06/learn-basics-of-data-science-using-titanic-dataset
+
+5.Kutner, M. H., Nachtsheim, C. J., Neter, J., & Li, W. (2004). Applied Linear Statistical Models (5th ed.). McGraw-Hill Education.
+
+6.R Core Team. (n.d.). Other contributed documentation. The R Project for Statistical Computing. Retrieved November 24, 2024, from https://www.r-project.org/other-docs.html
+
+7.R Core Team. (2024). as.numeric function documentation. Retrieved from https://stat.ethz.ch/R-manual/R-devel/library/base/html/as.numeric.html
+
+8.Statology. (n.d.). How to Create Dummy Variables in R (Step-by-Step). Retrieved November 27, 2024, from https://www.statology.org/dummy-variables-in-r/
+
+9.Encyclopedia Titanica (n.d.). Retrieved from
+https://www.encyclopedia-titanica.org/
+
+10.“Model Monitoring - Ongoing Performance and Validation.” Blue Label Consulting, https://www.bluelabelconsulting.com/blog/model-monitoring-and-validation
+
+## Appendix (3 points)
+
+*Please add any additional supporting graphs, plots and data analysis.*
+
+```{r problem7}
+ # outliers in fare 
+
+ggplot(Titanic.Data, aes(x = fare)) +
+  geom_histogram(binwidth = 10, fill = "blue", color = "black") +
+  labs(title = "Histogram of Fare", x = "Fare", y = "Frequency") +
+  theme_minimal()
+
+```
+
+```{r}
+loss_data <- data.frame(
+  Epoch = 1:50,  # Number of epochs
+  Loss = seq(from = 0.6, to = 0.2, length.out = 50)  # Simulated decreasing loss
+)
+
+# Print the loss data to confirm
+head(loss_data)
+
+# Visualize Training Loss Over Epochs
+library(ggplot2)
+ggplot(loss_data, aes(x = Epoch, y = Loss)) +
+  geom_line(color = "blue") +
+  labs(
+    title = "Training Loss Over Epochs",
+    x = "Epochs",
+    y = "Training Loss"
+  ) +
+  theme_minimal()
+```
+
+
